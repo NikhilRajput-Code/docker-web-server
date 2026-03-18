@@ -1,0 +1,63 @@
+name: CI — Build & Test Docker Image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: ⬇️  Checkout
+        uses: actions/checkout@v4
+
+      - name: 🐳  Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 🏗️  Build Flask image
+        run: docker build -t flask-app:ci ./app
+
+      - name: 🚀  Start stack
+        run: docker compose up -d
+
+      - name: ⏳  Wait for health
+        run: |
+          echo "Waiting for Flask to be healthy..."
+          for i in $(seq 1 15); do
+            STATUS=$(docker inspect --format='{{.State.Health.Status}}' flask_app 2>/dev/null || echo "starting")
+            echo "  Attempt $i: $STATUS"
+            [ "$STATUS" = "healthy" ] && break
+            sleep 3
+          done
+
+      - name: ✅  Smoke test — /health
+        run: curl -f http://localhost/health
+
+      - name: ✅  Smoke test — /api/info
+        run: curl -f http://localhost/api/info
+
+      - name: 🧹  Teardown
+        if: always()
+        run: docker compose down
+
+      - name: 🔐  Log in to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 📦  Push image to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v5
+        with:
+          context: ./app
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/docker-web-server:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/docker-web-server:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
